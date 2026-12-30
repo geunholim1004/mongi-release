@@ -3,7 +3,7 @@
 import email.message, hashlib, hmac, http.server, io, json, os, re, secrets, smtplib, socketserver, ssl, struct, subprocess, sys, threading, time, urllib.request, zipfile
 from urllib.parse import urlsplit, parse_qs, unquote
 
-SV = 2  # 서버 프로그램의 버전. 고칠 때마다 하나씩 올린다
+SV = 3  # 서버 프로그램의 버전. 고칠 때마다 하나씩 올린다
 DATA = os.environ.get("MONGI_DATA", "./data")
 INVITE = os.environ.get("MONGI_INVITE", "")
 ADMIN = os.environ.get("MONGI_ADMIN", "")
@@ -185,6 +185,17 @@ def ours(msg, sig):
     good = b"\0\1" + b"\xff" * (size - len(tail) - 3) + b"\0" + tail
     sig = int(sig, 16)
     return 0 < sig < KEY and hmac.compare_digest(pow(sig, 65537, KEY).to_bytes(size, "big"), good)
+
+
+def okhash(v):
+    """기다리는 버전의 승인 열쇠를 갈아 둔 값. 저장소에는 이 값만 있고 열쇠는 없다."""
+    try:
+        m = json.loads(fetch("release.json", 9000))
+        if m["code"] == v["code"] and m["sha256"] == v["sha256"] and HEX64.match(m["ok"]) and ours("mongi-approve\n%d\n%s\n%s" % (m["code"], m["sha256"], m["ok"]), m["oksig"]):
+            return m["ok"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return ""
 
 
 def fetch(name, limit):
@@ -399,17 +410,17 @@ L.innerHTML=(d.list.map(x=>'<section><div class=r><h2>'+E(x.name)+'</h2><button 
 L.onclick=x=>{const q=x.target.closest('button');if(q)send('admin/member',JSON.stringify({id:q.dataset.i}),q,e3,d=>{q.closest('section').innerHTML='<h2>'+E(d.name)+'</h2>'+card(d)})};
 g.onsubmit=x=>{x.preventDefault();send('admin/mail',JSON.stringify({addr:ga.value,pass:gp.value}),gb,e4,()=>{gp.value='';return '저장했어요. 그 메일함에 시험 메일이 왔는지 확인해 주세요.'})};look()</script>"""
 
-# AI 허브와 결재 메일의 단추가 여는 화면. 승인표는 주소의 # 뒤에 있어 기록에 남지 않는다.
+# AI 허브와 결재 메일의 단추가 여는 화면. 승인 열쇠는 주소의 # 뒤에 있어 기록에 남지 않는다.
 # 허브에서 누르면(.go) 바로 보내고, 메일에서 열면 한 번 더 눌러야 보낸다(회사 메일은 링크를 기계가 먼저 열어 보기도 한다)
 OKPAGE = HEAD + """<title>몽이 업데이트</title><main><img class=fr src=hi.webp alt="손을 흔드는 몽이"><h1 id=h role=status>몽이 업데이트</h1><p id=p class=c></p><button id=b hidden>승인하고 모든 폰에 보내기</button><p class=c><a id=a href=admin style="color:inherit" hidden>관리 화면 열기</a></p></main>
 <script>const x=location.hash.slice(1).split('.'),say=(t,u)=>{h.textContent=t;p.textContent=u};
 async function go(){b.hidden=true;say('보내는 중이에요','잠깐만 기다려 주세요.');
-try{const r=await fetch('ok',{method:'POST',body:JSON.stringify({code:+x[0],size:+x[1],sha256:x[2],sig:x[3]})}),d=await r.json();
+try{const r=await fetch('ok',{method:'POST',body:JSON.stringify({code:+x[0],key:x[1]})}),d=await r.json();
 if(r.ok)return say(d.old?'이미 보낸 버전이에요':d.name+' 버전을 보냈어요',d.old?'지금 폰에 나가 있는 버전은 '+d.name+'이에요.':'지금 이어진 폰 '+d.on+'대에 바로 알림이 가요. 꺼져 있는 폰은 켜지면 받아요.');
-a.hidden=false;b.hidden=r.status===403;b.textContent='다시 보내기';say('아직 보내지 못했어요',{403:'승인표가 맞지 않아요. AI 허브에서 다시 열어 주세요.',409:'새 버전이 아직 서버에 오지 않았어요. 5분쯤 뒤에 다시 눌러 주세요.',429:'잠시 뒤에 다시 해 주세요.'}[r.status]||'잠시 뒤에 다시 눌러 주세요.')}
+a.hidden=false;b.hidden=r.status===403;b.textContent='다시 보내기';say('아직 보내지 못했어요',{403:'승인 열쇠가 맞지 않아요. AI 허브에서 다시 열어 주세요.',409:'새 버전이 아직 서버에 오지 않았어요. 5분쯤 뒤에 다시 눌러 주세요.',429:'잠시 뒤에 다시 해 주세요.'}[r.status]||'잠시 뒤에 다시 눌러 주세요.')}
 catch{b.hidden=false;b.textContent='다시 보내기';say('서버에 닿지 않아요','인터넷을 확인하고 다시 눌러 주세요.')}}
 async function see(){try{const d=await(await fetch('v1/next',{cache:'no-store'})).json();if(d.now&&d.nowc>=+x[0])return say('이미 보낸 버전이에요','지금 폰에 나가 있는 버전은 '+d.now+'이에요.');b.hidden=false;say(d.code===+x[0]?d.name+' 버전을 보낼까요?':'새 버전을 보낼까요?',d.code===+x[0]?d.notes:'누르면 모든 폰에 알림이 가요.')}catch{b.hidden=false}}
-b.onclick=go;if(x.length<4){a.hidden=false;say('승인할 내용이 없어요','AI 허브나 메일의 결재 단추로 다시 열어 주세요.')}else if(x[4]==='go')go();else see()</script>"""
+b.onclick=go;if(x.length<2){a.hidden=false;say('승인할 내용이 없어요','AI 허브나 메일의 결재 단추로 다시 열어 주세요.')}else if(x[2]==='go')go();else see()</script>"""
 
 
 class Room:
@@ -803,21 +814,22 @@ class H(http.server.BaseHTTPRequestHandler):
         self.publish(v, lambda: os.replace(NEXT, APK))
 
     def ticket(self):
-        """AI 허브의 결재 단추. 앱 서명 키로 만든 승인표가 있어야만 그 버전 하나를 배포한다."""
-        o = self.json(4000)
+        """AI 허브와 결재 메일의 단추. 그 버전의 승인 열쇠를 가진 사람만 그 버전 하나를 배포한다."""
+        o = self.json(1000)
         if o is None:
             return
-        code, sha = int(o["code"]), str(o["sha256"])
-        if not ours("mongi-approve\n%d\n%s\n%d" % (code, sha, int(o["size"])), str(o["sig"])):
-            self.slow(True)
-            return self.out(403)
+        code, key = int(o["code"]), str(o["key"])
         if latest.get("code", 0) >= code:
             return self.out(200, {"name": latest["name"], "old": True, "on": online[0]})
-        if waiting.get("sha256") != sha:
+        if waiting.get("code", 0) < code:
             look_feed(True)
         v = dict(waiting)
-        if v.get("sha256") != sha or v["code"] != code:
+        want = okhash(v) if v.get("code") == code else ""
+        if not want:
             return self.out(409)
+        if not hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), want):
+            self.slow(True)
+            return self.out(403)
         self.publish(v, lambda: os.replace(NEXT, APK))
 
     def publish(self, v, save):
