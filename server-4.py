@@ -3,7 +3,7 @@
 import email.message, hashlib, hmac, http.server, io, json, os, re, secrets, smtplib, socketserver, ssl, struct, subprocess, sys, threading, time, urllib.request, zipfile
 from urllib.parse import urlsplit, parse_qs, unquote
 
-SV = 3  # 서버 프로그램의 버전. 고칠 때마다 하나씩 올린다
+SV = 4  # 서버 프로그램의 버전. 고칠 때마다 하나씩 올린다
 DATA = os.environ.get("MONGI_DATA", "./data")
 INVITE = os.environ.get("MONGI_INVITE", "")
 ADMIN = os.environ.get("MONGI_ADMIN", "")
@@ -230,7 +230,6 @@ def look_feed(now=False):
             with glock:
                 waiting.clear()
                 waiting.update(v)
-            ring()
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, zipfile.BadZipFile):
             pass
 
@@ -957,9 +956,8 @@ class H(http.server.BaseHTTPRequestHandler):
         self.out(200)
 
     def events(self, r, q):
-        """SSE. role=child는 명령, role=parent는 상태를 받는다. 새 버전도 여기로 알린다."""
+        """SSE. role=child는 명령, role=parent는 상태를 받는다. 새 버전은 승인된 뒤에만 알린다. 승인할 것은 AI 허브와 메일에서만 알린다."""
         child, after, ver = q.get("role") == "child", int(q.get("after", 0)), int(q.get("ver", 1 << 30))
-        told = int(q.get("next", 1 << 30))  # 승인할 새 버전은 보호자 폰에만 알린다
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
@@ -967,12 +965,12 @@ class H(http.server.BaseHTTPRequestHandler):
         with glock:
             online[0] += 1
         try:
-            self.feed(r, child, after, ver, told)
+            self.feed(r, child, after, ver)
         finally:
             with glock:
                 online[0] -= 1
 
-    def feed(self, r, child, after, ver, told):
+    def feed(self, r, child, after, ver):
         end = time.time() + 3000
         while time.time() < end:
             with r.cv:
@@ -981,8 +979,6 @@ class H(http.server.BaseHTTPRequestHandler):
                         return [{"t": "gone"}]
                     if latest.get("code", 0) > ver:
                         return [{"t": "update"}]
-                    if not child and waiting.get("code", 0) > told:
-                        return [{"t": "next", "code": waiting["code"], "name": waiting["name"]}]
                     if child:
                         return [{"t": "cmd", "n": n, "ct": c} for n, c in r.d["cmds"] if n > after]
                     return [{"t": "state", "n": r.d["sn"], "ct": r.d["state"]}] if r.d["state"] and r.d["sn"] > after else []
@@ -996,8 +992,6 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(b"data: " + json.dumps(e).encode() + b"\n\n")
                 if e["t"] == "update":
                     ver = 1 << 30
-                if e["t"] == "next":
-                    told = e["code"]
                 after = max(after, e.get("n", 0))
             self.wfile.flush()
             if ev[0]["t"] == "gone":
